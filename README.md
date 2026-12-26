@@ -1,12 +1,14 @@
 # Autoscaling Simulator
 
-[![Tests](https://github.com/Ykpern/autoscaling-simulator/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/autoscaling-simulator/actions/workflows/tests.yml)
-
 A scaling policy has to react to load without constantly changing replica counts. This simulator separates demand estimates from cooldown and scale-down decisions.
 
-## How it works
+[![Tests](https://github.com/Ykpern/autoscaling-simulator/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/autoscaling-simulator/actions/workflows/tests.yml)
+
+## A scale-down delay is a design policy
 
 The replica model estimates the count from utilization and a target, respecting configured bounds. The main report replays utilization samples with cooldown. The hysteresis controller additionally requires repeated scale-down requests while allowing eligible scale-up on the next cooldown opportunity.
+
+A desired replica estimate is only a proposal. Cooldown bounds action frequency, while repeated low-utilization observations gate scale-down in the secondary controller; replica-ticks reflect provisioned capacity over simulated time.
 
 ### Cooldown and scale-down stabilization
 
@@ -32,43 +34,21 @@ flowchart TD
     L -->|No| M["Report final replicas and replica-ticks"]
 ```
 
-## Getting started
+### Source paths
 
-**Requirements:** Python 3.12 (CI version). The repository has no third-party package installation step.
+| Module | Responsibility | Code entry points |
+| --- | --- | --- |
+| [`scaling_policy.py`](scaling_policy.py) | Replay scaling and cooldown | `replicas` |
+| [`scaling_report.py`](scaling_report.py) | Replica timeline report (scenario orchestration) | `base_run`, `run` |
+| [`hysteresis_controller.py`](hysteresis_controller.py) | Apply scale-down stabilization | `analyze` |
 
-```sh
-git clone https://github.com/Ykpern/autoscaling-simulator.git
-cd autoscaling-simulator
-```
+## A spike, cooldown and falling load
 
-Run the complete example without starting a server:
-
-```sh
-python report_cli.py --input examples/scenario.json --output report.json
-```
-
-For the interactive workbench, start the local service:
-
-```sh
-python server.py --port 8000
-```
-
-Visit <http://127.0.0.1:8000>. The page loads a sample scenario, lets you edit its JSON, sends it to the local workflow and displays the returned report. Use the export feature to save a JSON result.
-
-## Input and sample results
+Starting from two replicas, the fixture replays utilizations 120, 120, 30 and 20 against a target of 60. The core ends at two and suppresses two actions; the stabilization replay separately counts 14 replica-ticks.
 
 `initial`, `target`, `minimum`, `maximum`, `cooldown` and `utilizations` configure synthetic load steps.
 
-| Field | Shape in the fixture |
-| --- | --- |
-| `initial` | integer |
-| `target` | integer |
-| `minimum` | integer |
-| `maximum` | integer |
-| `cooldown` | integer |
-| `utilizations` | array (4 items; integer) |
-
-The shipped input in `examples/scenario.json` is reproduced below.
+Input from [`examples/scenario.json`](examples/scenario.json):
 
 ```json
 {
@@ -86,79 +66,42 @@ The shipped input in `examples/scenario.json` is reproduced below.
 }
 ```
 
-### What to look for in the report
-
-The values below come from an actual local run of the shipped fixture. Arrays and long objects are summarized where necessary; the full command output contains every field. Timings, random IDs or platform-dependent measurements can vary.
-
-| Result field | Meaning | Sample result |
+| Measurement | Result | Report field |
 | --- | --- | --- |
-| `final` | Core final replica count | `2` |
-| `suppressed` | Core suppressed changes | `2` |
-| `engineering_analysis.replica_ticks` | Sum of scheduled replica counts over ticks | `14` |
+| Core final replica count | `2` | `final` |
+| Core suppressed changes | `2` | `suppressed` |
+| Sum of scheduled replica counts over ticks | `14` | `engineering_analysis.replica_ticks` |
 
-The `engineering_analysis` section comes from `hysteresis_controller.py`. It uses the assumptions described in the implementation notes above.
+## Reproduce the simulation
 
-### Experiment
+**Runtime:** Python 3.12; no external Python packages required.
+
+```sh
+git clone https://github.com/Ykpern/autoscaling-simulator.git
+cd autoscaling-simulator
+python report_cli.py --input examples/scenario.json --output report.json
+```
+
+The report prints to stdout; `--output` also saves JSON.
+
+## Explore a different input
 
 Alternate high and low utilization around the target and inspect suppressed or delayed scaling decisions.
 
-## Repository map
+## Model assumptions and limits
 
-| File or directory | Responsibility |
-| --- | --- |
-| [`scaling_policy.py`](scaling_policy.py) | Replay scaling and cooldown. |
-| [`scaling_report.py`](scaling_report.py) | Parse the current scenario and assemble the primary and independent reports. |
-| [`hysteresis_controller.py`](hysteresis_controller.py) | Apply scale-down stabilization. |
-| [`examples/scenario.json`](examples/scenario.json) | Reproducible input used by the report and tests. |
-| `report_cli.py` | Offline JSON entry point, validation and optional atomic report output. |
-| `server.py` | Loopback HTTP API and static workbench assets. |
-| `client.py` | Local HTTP client with JSON responses and structured errors. |
-| `batch_runner.py` / `examples/batch.json` | Bounded concurrent execution and its runnable input. |
-| `dashboard/` | HTML, CSS and JavaScript for the scenario editor and report view. |
-| `test_*` | Standalone core tests plus scenario, analysis and integration verification. |
-| `.github/workflows/tests.yml` | CI commands for the repository. |
+The simulator does not manage a cluster, predict real traffic or measure application latency. Its controller is illustrative.
 
-## Local API and batch execution
+## Algorithm verification
 
-The service listens on loopback; it is for development rather than public deployment. While the server is running, the Python client can execute the same scenario through HTTP:
-
-```sh
-python client.py --port 8000 --input examples/scenario.json --output report.json
-```
-
-| Method | Endpoint | Behavior |
-| --- | --- | --- |
-| `GET` | `/api/info` | Project title and request-size metadata. |
-| `GET` | `/api/scenario` | Complete sample scenario. |
-| `POST` | `/api/run` | Accept one JSON scenario and return its report. |
-| `POST` | `/api/batch` | Accept `{ "items": [...], "workers": 2 }` and return ordered per-scenario results. |
-
-Example of an equivalent request in PowerShell (with the server running):
-
-```powershell
-curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
-```
-
-Run several scenarios locally without HTTP:
-
-```sh
-python batch_runner.py examples/batch.json --workers 2
-```
-
-Each batch entry includes a unique ID and a scenario object. The batch runner accepts up to sixteen scenarios and four workers, preserves input order, isolates invalid entries and includes a SHA-256 fingerprint of each successful input. No report is written unless an output path is explicitly requested.
-
-## Tests
-
-The scenario and `hysteresis_controller.py` tests check sample-specific behavior, the merged report and preservation of the input. Server and client tests make real loopback HTTP requests; the batch tests cover bounded execution, order and failure isolation.
-
-A regression check from [`test_hysteresis_controller.py`](test_hysteresis_controller.py) pins the following sample expectations (excerpt):
+[`test_hysteresis_controller.py`](test_hysteresis_controller.py) checks the sample invariants, including:
 
 ```python
 self.assertEqual(report['timeline'][0]['replicas'], 4)
 self.assertEqual(len(report['timeline']), 4)
 ```
 
-Run the same standalone test scripts configured in GitHub Actions:
+Commands in [GitHub Actions](.github/workflows/tests.yml):
 
 ```sh
 python test_scaling_policy.py
@@ -169,6 +112,34 @@ python test_client.py
 python test_batch_runner.py
 ```
 
-## Scope and trade-offs
+<details>
+<summary>Interactive replay — optional local interfaces</summary>
 
-The simulator does not manage a cluster, predict real traffic or measure application latency. Its controller is illustrative.
+[`server.py`](server.py) and [`dashboard/`](dashboard/) provide the local editor:
+
+```sh
+python server.py --port 8000
+```
+
+Open <http://127.0.0.1:8000>; edit, run and export JSON.
+
+In another terminal, run the [client](client.py) or [batch runner](batch_runner.py):
+
+```sh
+python client.py --port 8000 --input examples/scenario.json --output report.json
+python batch_runner.py examples/batch.json --workers 2
+```
+
+- Read: `GET /api/info`, `GET /api/scenario`
+- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`)
+- Batch: ID + scenario per entry; 16 items, 4 workers maximum. Ordered results, isolated failures, successful-input SHA-256 fingerprints.
+
+Raw HTTP request in PowerShell:
+
+```powershell
+curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
+```
+
+These interfaces bind to loopback for local experimentation.
+
+</details>
