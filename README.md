@@ -8,20 +8,29 @@ A scaling policy has to react to load without constantly changing replica counts
 
 The replica model estimates the count from utilization and a target, respecting configured bounds. The main report replays utilization samples with cooldown. The hysteresis controller additionally requires repeated scale-down requests while allowing eligible scale-up on the next cooldown opportunity.
 
+### Cooldown and scale-down stabilization
+
+The independent scaling policy calculates a bounded demand estimate; actual replica changes are gated by cooldown and consecutive scale-down requests.
+
 ```mermaid
 flowchart TD
-    A["Replica policy and utilization samples"]
-    B["Replay scaling and cooldown"]
-    C["Apply scale-down stabilization"]
-    D["Replica timeline report"]
-    A --> B
-    A --> C
-    B --> D
-    C --> D
-    D --> E["CLI or local HTTP response"]
+    A["Initial replicas, bounds and target"] --> B["Next utilization sample"]
+    B --> C["Calculate requested replica count and clamp"]
+    C --> D{"Requested count lower than current?"}
+    D -->|Yes| E["Increment pending scale-down count"]
+    D -->|No| F["Reset pending scale-down count"]
+    E --> G{"Cooldown elapsed?"}
+    F --> G
+    G -->|No| H["Keep current replicas"]
+    G -->|Yes| I{"Scale up or two consecutive down requests?"}
+    I -->|Yes| J["Change replicas and reset cooldown"]
+    I -->|No| H
+    J --> K["Record tick and replica count"]
+    H --> K
+    K --> L{"Samples remain?"}
+    L -->|Yes| B
+    L -->|No| M["Report final replicas and replica-ticks"]
 ```
-
-The two branches use the same input. `hysteresis_controller.py` contributes its own findings to the report assembled by `scaling_report.py`, so the results can be inspected side by side.
 
 ## Getting started
 
