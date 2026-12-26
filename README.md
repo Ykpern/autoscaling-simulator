@@ -1,128 +1,165 @@
 # Autoscaling Simulator
 
-Calculate replica counts from current utilization and a target metric.
+[![Tests](https://github.com/Ykpern/autoscaling-simulator/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/autoscaling-simulator/actions/workflows/tests.yml)
 
-## Overview
+A scaling policy has to react to load without constantly changing replica counts. This simulator separates demand estimates from cooldown and scale-down decisions.
 
-- Target-based replica computation
-- Min/max capacity bounds
-- Scale-up and scale-down simulation
+## How it works
 
-## Architecture
+The replica model estimates the count from utilization and a target, respecting configured bounds. The main report replays utilization samples with cooldown. The hysteresis controller additionally requires repeated scale-down requests while allowing eligible scale-up on the next cooldown opportunity.
 
-The controller computes a ratio of measured utilization to target utilization, rounds up, and clamps to configured bounds.
+```mermaid
+flowchart TD
+    A["Replica policy and utilization samples"]
+    B["Replay scaling and cooldown"]
+    C["Apply scale-down stabilization"]
+    D["Replica timeline report"]
+    A --> B
+    A --> C
+    B --> D
+    C --> D
+    D --> E["CLI or local HTTP response"]
+```
 
-The project is an independent, locally runnable engineering prototype. Its core logic is deliberately separated from the command-line demonstration to make it reusable from other Python code.
+The two branches use the same input. `hysteresis_controller.py` contributes its own findings to the report assembled by `scaling_report.py`, so the results can be inspected side by side.
 
 ## Getting started
 
-Requires Python 3.10+; uses the Python standard library unless otherwise noted. From the repository root:
+**Requirements:** Python 3.12 (CI version). The repository has no third-party package installation step.
 
 ```sh
-python scaling_policy.py
+git clone https://github.com/Ykpern/autoscaling-simulator.git
+cd autoscaling-simulator
 ```
 
-## Project layout
-
-| File | Responsibility |
-|---|---|
-| `scaling_policy.py` | Implementation and runnable demonstration |
-| `test_scaling_policy.py` | Deterministic behavior and edge-case checks |
-| `README.md` | Documentation and usage |
-| `.github/workflows/tests.yml` | Automated validation |
-
-## Tests
-
-```sh
-python test_scaling_policy.py
-```
-
-The tests check expected behavior against known inputs and do not require access to external services.
-
-## Engineering considerations
-
-Illustrative controller; no live cluster or production autoscaling decisions.
-
-## Extensions
-
-Potential next steps include larger datasets, stronger validation, observability and integration tests appropriate for a production deployment.
-
-## Advanced workflow
-
-Simulate autoscaling with configurable cooldown, replica bounds and target utilization, then compare scaling decisions and suppressed transitions.
-
-The advanced workflow loads a structured scenario, executes the domain-specific pipeline, and returns a reproducible JSON report. It can be run independently of the original demonstration.
+Run the complete example without starting a server:
 
 ```sh
 python report_cli.py --input examples/scenario.json --output report.json
-python test_scaling_report.py
 ```
 
-### Extended structure
-
-| File | Responsibility |
-|---|---|
-| `scaling_report.py` | Domain-specific workflow and report logic |
-| `report_cli.py` | JSON scenario validation, CLI and atomic report writing |
-| `examples/scenario.json` | Reproducible input fixture |
-| `test_scaling_report.py` | Functional behavior, direct execution, CLI integration and malformed input tests |
-
-The scenario data is illustrative and can be changed locally. The original and extended test suites run independently in continuous integration.
-
-## Interactive development workbench
-
-Launch the local HTTP service to edit the scenario and view live execution results in a web interface.
-
-    python server.py --port 8000
-
-Open http://127.0.0.1:8000. The interface loads the sample scenario, validates JSON and invokes the domain-specific workflow through the local API. Results can be exported as JSON. The service binds to loopback and is intended for local development.
-
-### Local API
-
-| Method | Endpoint | Response |
-|---|---|---|
-| GET | /api/info | Project metadata |
-| GET | /api/scenario | Example input |
-| POST | /api/run | Workflow execution report |
-
-Integration verification: python test_server.py. The test starts an isolated local HTTP server, loads the frontend and scenario, submits a real workflow request, and checks invalid request handling.
-
-## Modular architecture and engineering analysis
-
-**Autoscaling stabilization with separate scale-up/down intervals.** The domain-specific `hysteresis_controller.py` module operates on the scenario data independently of the original implementation. Its result is included under `engineering_analysis` in every CLI and HTTP report. The analysis is local and uses the synthetic demonstration inputs in `examples/scenario.json`.
-
-| Module | Responsibility |
-|---|---|
-| `scaling_policy.py` | Core domain algorithms and models |
-| `scaling_report.py` | Scenario orchestration and combined report |
-| `hysteresis_controller.py` | Autoscaling stabilization with separate scale-up/down intervals |
-| `report_cli.py` | Offline command-line execution |
-| `server.py` | Local HTTP API and web workbench |
-| `client.py` | HTTP client with structured errors and report output |
-| `test_scaling_policy.py`, `test_scaling_report.py` | Core and scenario checks |
-| `test_hysteresis_controller.py` | New analysis, report integration and input immutability |
-| `test_server.py`, `test_client.py` | Real local HTTP integration tests |
-
-Run the complete scenario offline:
+For the interactive workbench, start the local service:
 
 ```sh
-python report_cli.py --input examples/scenario.json
+python server.py --port 8000
 ```
 
-Alternatively, start `python server.py --port 8000` in one terminal and run the client in another:
+Visit <http://127.0.0.1:8000>. The page loads a sample scenario, lets you edit its JSON, sends it to the local workflow and displays the returned report. Use the export feature to save a JSON result.
+
+## Input and sample results
+
+`initial`, `target`, `minimum`, `maximum`, `cooldown` and `utilizations` configure synthetic load steps.
+
+| Field | Shape in the fixture |
+| --- | --- |
+| `initial` | integer |
+| `target` | integer |
+| `minimum` | integer |
+| `maximum` | integer |
+| `cooldown` | integer |
+| `utilizations` | array (4 items; integer) |
+
+The shipped input in `examples/scenario.json` is reproduced below.
+
+```json
+{
+  "initial": 2,
+  "target": 60,
+  "minimum": 1,
+  "maximum": 8,
+  "cooldown": 2,
+  "utilizations": [
+    120,
+    120,
+    30,
+    20
+  ]
+}
+```
+
+### What to look for in the report
+
+The values below come from an actual local run of the shipped fixture. Arrays and long objects are summarized where necessary; the full command output contains every field. Timings, random IDs or platform-dependent measurements can vary.
+
+| Result field | Meaning | Sample result |
+| --- | --- | --- |
+| `final` | Core final replica count | `2` |
+| `suppressed` | Core suppressed changes | `2` |
+| `engineering_analysis.replica_ticks` | Sum of scheduled replica counts over ticks | `14` |
+
+The `engineering_analysis` section comes from `hysteresis_controller.py`. It uses the assumptions described in the implementation notes above.
+
+### Experiment
+
+Alternate high and low utilization around the target and inspect suppressed or delayed scaling decisions.
+
+## Repository map
+
+| File or directory | Responsibility |
+| --- | --- |
+| [`scaling_policy.py`](scaling_policy.py) | Replay scaling and cooldown. |
+| [`scaling_report.py`](scaling_report.py) | Parse the current scenario and assemble the primary and independent reports. |
+| [`hysteresis_controller.py`](hysteresis_controller.py) | Apply scale-down stabilization. |
+| [`examples/scenario.json`](examples/scenario.json) | Reproducible input used by the report and tests. |
+| `report_cli.py` | Offline JSON entry point, validation and optional atomic report output. |
+| `server.py` | Loopback HTTP API and static workbench assets. |
+| `client.py` | Local HTTP client with JSON responses and structured errors. |
+| `batch_runner.py` / `examples/batch.json` | Bounded concurrent execution and its runnable input. |
+| `dashboard/` | HTML, CSS and JavaScript for the scenario editor and report view. |
+| `test_*` | Standalone core tests plus scenario, analysis and integration verification. |
+| `.github/workflows/tests.yml` | CI commands for the repository. |
+
+## Local API and batch execution
+
+The service listens on loopback; it is for development rather than public deployment. While the server is running, the Python client can execute the same scenario through HTTP:
 
 ```sh
 python client.py --port 8000 --input examples/scenario.json --output report.json
 ```
 
-Run all tests with `python -m unittest discover` and the individual scripts listed in CI (the original assertion-based checks also run as standalone scripts).
+| Method | Endpoint | Behavior |
+| --- | --- | --- |
+| `GET` | `/api/info` | Project title and request-size metadata. |
+| `GET` | `/api/scenario` | Complete sample scenario. |
+| `POST` | `/api/run` | Accept one JSON scenario and return its report. |
+| `POST` | `/api/batch` | Accept `{ "items": [...], "workers": 2 }` and return ordered per-scenario results. |
 
-## Concurrent scenario batches
+Example of an equivalent request in PowerShell (with the server running):
 
-`batch_runner.py` executes a bounded batch of up to 16 scenarios with up to four workers. Results retain input order, each successful scenario has a canonical SHA-256 input fingerprint, and an invalid entry does not abort unrelated entries. Example:
+```powershell
+curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
+```
+
+Run several scenarios locally without HTTP:
 
 ```sh
 python batch_runner.py examples/batch.json --workers 2
 ```
 
-The local HTTP API also accepts `POST /api/batch` with `{"items": [...], "workers": 2}`. Each item has an `id` and a `scenario` object. The client exposes `ScenarioClient.batch(items, workers)`; `test_batch_runner.py` verifies both local execution and live HTTP transport. Inputs and reports are not persisted unless an output is explicitly requested.
+Each batch entry includes a unique ID and a scenario object. The batch runner accepts up to sixteen scenarios and four workers, preserves input order, isolates invalid entries and includes a SHA-256 fingerprint of each successful input. No report is written unless an output path is explicitly requested.
+
+## Tests
+
+The scenario and `hysteresis_controller.py` tests check sample-specific behavior, the merged report and preservation of the input. Server and client tests make real loopback HTTP requests; the batch tests cover bounded execution, order and failure isolation.
+
+A regression check from [`test_hysteresis_controller.py`](test_hysteresis_controller.py) pins the following sample expectations (excerpt):
+
+```python
+self.assertEqual(report['timeline'][0]['replicas'], 4)
+self.assertEqual(len(report['timeline']), 4)
+```
+
+Run the same standalone test scripts configured in GitHub Actions:
+
+```sh
+python test_scaling_policy.py
+python test_scaling_report.py
+python test_server.py
+python test_hysteresis_controller.py
+python test_client.py
+python test_batch_runner.py
+```
+
+## Scope and trade-offs
+
+The simulator does not manage a cluster, predict real traffic or measure application latency. Its controller is illustrative.
